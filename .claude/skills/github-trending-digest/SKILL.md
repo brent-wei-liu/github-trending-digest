@@ -86,12 +86,30 @@ On a non-zero exit from the sender, fall back to a Gmail draft (Gmail MCP
 `create_draft`, `body` = markdown, `htmlBody` = `email_sender.py --dry-run --html-out`)
 or report the failure.
 
+## Step 5b — 背景 for project pages (best effort, after the email)
+
+Never let this step delay or block Steps 1–5. Up to 3 repos from today's 30 天热度总榜
+that have no 背景 yet:
+
+```bash
+python3 project_memory.py story-pending            # JSON list, e.g. ["owner/repo", …]; [] = skip
+```
+
+For each repo (one general-purpose Agent per repo; they may run in parallel):
+`python3 project_memory.py story-prompt owner/repo > $S/story_<n>.md`, append
+`附注：WebSearch/WebFetch 最多 15 次。`, and have the agent write ONLY the JSON object to
+`$S/story_<n>.json`. Then `python3 project_memory.py story-save $S/story_<n>.json`; on
+exit 1 it prints the problems: have the agent fix the JSON once, and if it still fails,
+skip that repo (it is retried tomorrow). An empty `story` is valid ("nothing reliable
+found") and stops the repo from being retried. The web UI shows the story on
+`/repo/<owner>/<repo>` with its sources.
+
 ## Step 6 — report
 
 Briefly: date, active repos / listed today, 今日变化 count (detailed + compact), anomalies,
 per agent (writer / fact-check): wall time, tokens, tool uses, web calls (from the
 agent notifications); fact-check verdict counts; final chars; saved summary id; send
-result.
+result; 背景: repos researched / saved / empty / skipped.
 
 ## Format (for reference — Python enforces it)
 

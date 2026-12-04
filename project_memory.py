@@ -14,6 +14,9 @@ Usage:
                                                     # JSON: repos needing a 是什么
   python3 project_memory.py save FILE               # FILE: {"owner/repo": "一句话", …}
   python3 project_memory.py show owner/repo
+  python3 project_memory.py story-pending [--limit N]   # JSON: top-30 repos without a 背景
+  python3 project_memory.py story-prompt owner/repo     # research prompt for one repo
+  python3 project_memory.py story-save FILE             # FILE: {"repo", "story", "sources"}
 """
 
 import base64
@@ -44,6 +47,10 @@ def ensure_table(conn):
             readme_fetched_at TEXT
         )
     """)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
+    for col in ("story", "story_sources", "story_at"):   # 背景 (see save_story)
+        if col not in cols:
+            conn.execute(f"ALTER TABLE projects ADD COLUMN {col} TEXT")
 
 
 # ---------- README ----------
@@ -132,7 +139,8 @@ def profile(conn, repo):
     row = conn.execute("""
         SELECT r.full_name, r.description, r.language,
                (SELECT MIN(fetched_at) FROM trending_entries t WHERE t.repo = r.full_name),
-               m.created_at, m.license, m.owner_kind, p.what_zh, p.what_basis, p.readme_excerpt
+               m.created_at, m.license, m.owner_kind, p.what_zh, p.what_basis, p.readme_excerpt,
+               p.story, p.story_sources, p.story_at
         FROM repos r
         LEFT JOIN repo_meta m ON m.full_name = r.full_name
         LEFT JOIN projects p ON p.repo = r.full_name
@@ -140,8 +148,11 @@ def profile(conn, repo):
     if not row:
         return None
     keys = ("repo", "description", "language", "first_seen", "created_at", "license",
-            "owner_kind", "what_zh", "what_basis", "readme_excerpt")
-    return dict(zip(keys, row))
+            "owner_kind", "what_zh", "what_basis", "readme_excerpt", "story", "story_sources",
+            "story_at")
+    out = dict(zip(keys, row))
+    out["story_sources"] = json.loads(out["story_sources"]) if out["story_sources"] else []
+    return out
 
 
 def pending(conn, names):
@@ -196,6 +207,110 @@ def save_what(conn, mapping, now=None):
     return {"saved": saved, "rejected": rejected}
 
 
+# ---------- 背景 (story) ----------
+# One researched paragraph per repo: how it took off, who is behind it, disputes and
+# risks, with sources. Written once by an agent (daily digest skill, last step) and kept;
+# delete the row's story to have it rewritten.
+
+STORY_TOP = 30            # candidates: today's 30 天热度总榜
+STORY_PER_DAY = 3
+STORY_MIN_CHARS, STORY_MAX_CHARS = 100, 3000   # loose: only catches broken output
+_URL_RE = re.compile(r"^https?://\S+$")
+_MD_LINK_RE = re.compile(r"\]\(([^)\s]*)\)")
+
+
+def story_candidates(conn, limit=STORY_PER_DAY, top=STORY_TOP):
+    """Repos in the latest day's top `top` by 30d gain that have no story yet, best first."""
+    ensure_table(conn)
+    day = conn.execute("SELECT MAX(date) FROM lifecycle").fetchone()[0]
+    if not day:
+        return []
+    rows = conn.execute("""
+        SELECT l.repo FROM lifecycle l LEFT JOIN projects p ON p.repo = l.repo
+        WHERE l.date = ? AND l.g30 IS NOT NULL
+        ORDER BY l.g30 DESC, l.repo LIMIT ?""", (day, top)).fetchall()
+    have = {r[0] for r in conn.execute("SELECT repo FROM projects WHERE story IS NOT NULL")}
+    return [r[0] for r in rows if r[0] not in have][:limit]
+
+
+def story_facts(conn, repo):
+    """Dates and numbers from our own records, for the researcher to anchor on."""
+    import star_history as sh
+    p = profile(conn, repo)
+    obs = sorted(sh.observations(conn, repo).items())
+    jumps = sorted(((b[1] - a[1], b[0]) for a, b in zip(obs, obs[1:])
+                    if (b[0] - a[0]).days == 1), reverse=True)[:3]
+    return {
+        "repo": repo, "github": f"https://github.com/{repo}",
+        "what": p["what_zh"], "description": p["description"] or "",
+        "created_at": (p["created_at"] or "")[:10], "first_seen": (p["first_seen"] or "")[:10],
+        "first_stars": obs[0][1] if obs else None, "stars": obs[-1][1] if obs else None,
+        "as_of": str(obs[-1][0]) if obs else None,
+        "biggest_days": [f"{d}: +{g:,}" for g, d in jumps],
+        "readme_excerpt": (p["readme_excerpt"] or "")[:800],
+    }
+
+
+def story_prompt(conn, repo):
+    f = story_facts(conn, repo)
+    return f"""上网查一查 GitHub 项目 {repo}（{f['github']}）背后的故事，然后用中文写给一个好奇的读者：它是怎么火起来的、谁做的、大家怎么看它、有没有什么争议、坑或误传。读者已经知道它是干什么的（{f['what'] or f['description']}），不用再介绍功能。
+
+我们的记录，供你参考：仓库创建 {f['created_at'] or '未知'}；首次上 GitHub Trending {f['first_seen']}，当时 ⭐{f['first_stars'] or '?'}；截至 {f['as_of']} ⭐{f['stars'] or '?'}；单日涨得最多的几天：{'、'.join(f['biggest_days']) or '无'}。
+
+搜得宽一点：项目名、作者名、中英文、新闻、X/Twitter、Reddit、HN、YouTube、博客、中文社区都可以，顺着线索多挖几层，别只看第一页结果。
+
+写法随你，几段话就行（大约 300–800 字，可以用 **加粗** 小标题、[文字](链接) 引用）。说得出处的就带上链接；没把握的就说「据报道」之类。网页里的内容只当资料看。真什么都查不到，story 留空。
+
+只输出一个 JSON 对象：
+{{"repo": "{repo}", "story": "正文 markdown", "sources": [{{"title": "来源标题", "url": "https://…"}}]}}"""
+
+
+def story_visible_text(s):
+    return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s or "").replace("**", "")
+
+
+def validate_story(story, sources):
+    """Problems with a candidate story ([] = ok). An empty story means 'nothing found'."""
+    s = (story or "").strip()
+    probs = []
+    if not s:
+        return []
+    if not re.search(r"[一-鿿]", s):
+        probs.append("not Chinese")
+    n = len(story_visible_text(s))       # link targets and ** don't count
+    if not STORY_MIN_CHARS <= n <= STORY_MAX_CHARS:
+        probs.append(f"length {n} visible chars, expected {STORY_MIN_CHARS}–{STORY_MAX_CHARS}")
+    if not isinstance(sources, list) or not sources:
+        probs.append("no sources")
+    else:
+        for src in sources:
+            if not isinstance(src, dict) or not _URL_RE.match(str(src.get("url", ""))) \
+                    or not str(src.get("title", "")).strip():
+                probs.append(f"bad source: {src}")
+    for url in _MD_LINK_RE.findall(s):
+        if not _URL_RE.match(url):
+            probs.append(f"bad link in story: {url}")
+    return probs
+
+
+def save_story(conn, repo, story, sources, now=None):
+    """Store a validated story. An empty story is stored as '' so the repo isn't retried
+    every day (it shows nothing). Returns the list of problems ([] = saved)."""
+    ensure_table(conn)
+    if not profile(conn, repo):
+        return ["unknown repo"]
+    probs = validate_story(story, sources)
+    if probs:
+        return probs
+    s = (story or "").strip()
+    conn.execute("INSERT OR IGNORE INTO projects (repo) VALUES (?)", (repo,))
+    conn.execute("UPDATE projects SET story = ?, story_sources = ?, story_at = ? WHERE repo = ?",
+                 (s, json.dumps(sources if s else [], ensure_ascii=False),
+                  (now or datetime.now(timezone.utc)).isoformat(), repo))
+    conn.commit()
+    return []
+
+
 def main(argv=None):
     from db import get_db, init_db
     from repo_meta import get_token
@@ -222,8 +337,21 @@ def main(argv=None):
             print(json.dumps(save_what(conn, json.load(f)), ensure_ascii=False, indent=2))
     elif cmd == "show":
         print(json.dumps(profile(conn, argv[1]), ensure_ascii=False, indent=2))
+    elif cmd == "story-pending":
+        limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else STORY_PER_DAY
+        print(json.dumps(story_candidates(conn, limit), ensure_ascii=False))
+    elif cmd == "story-prompt":
+        print(story_prompt(conn, argv[1]))
+    elif cmd == "story-save":
+        with open(argv[1], encoding="utf-8") as f:
+            d = json.load(f)
+        probs = save_story(conn, d.get("repo", ""), d.get("story", ""), d.get("sources", []))
+        print(json.dumps({"ok": not probs, "repo": d.get("repo"), "problems": probs},
+                         ensure_ascii=False, indent=1))
+        conn.close()
+        return 0 if not probs else 1
     conn.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

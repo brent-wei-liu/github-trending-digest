@@ -95,3 +95,57 @@ def test_empty_description_stays_cached():
     c.execute("INSERT OR IGNORE INTO projects (repo, readme_excerpt) VALUES ('a/b', 'Burn images onto CDs')")
     pm.save_what(c, {"a/b": "用普通刻录机在光盘上刻出图片"})
     assert pm.pending(c, ["a/b"]) == []
+
+
+# ---------- 背景 (story) ----------
+
+GOOD_STORY = ("这个项目在 10 月初因为一条转发量很大的帖子走红，据报道作者是匿名开发者。"
+              "外界质疑它只是把现成工具打包在一起，也有人担心法律风险。"
+              "另外出现了仿冒仓库分发可疑安装包，官方只有 [GitHub 仓库](https://github.com/a/b)。") * 2
+SRC = [{"title": "Some write-up", "url": "https://example.com/post"}]
+
+
+def _with_lifecycle(c):
+    import lifecycle as lc
+    lc.ensure_table(c)
+    for repo, g30 in (("a/b", 500), ("c/d", 900), ("e/f", None)):
+        c.execute("INSERT OR IGNORE INTO repos (full_name, first_seen) VALUES (?, 't')", (repo,))
+        c.execute("INSERT INTO lifecycle (repo, date, g30, listed) VALUES (?, '2026-12-02', ?, 1)",
+                  (repo, g30))
+    return c
+
+
+def test_validate_story():
+    assert pm.validate_story(GOOD_STORY, SRC) == []
+    assert pm.validate_story("", []) == []                       # nothing found is allowed
+    assert "no sources" in pm.validate_story(GOOD_STORY, [])
+    assert any("length" in p for p in pm.validate_story("太短了", SRC))
+    assert any("bad source" in p for p in pm.validate_story(GOOD_STORY, [{"title": "x", "url": "ftp://x"}]))
+    assert any("bad link" in p for p in pm.validate_story(GOOD_STORY + "[x](javascript:alert(1))", SRC))
+
+
+def test_save_story_and_profile():
+    c = _db()
+    assert pm.save_story(c, "a/b", GOOD_STORY, SRC) == []
+    p = pm.profile(c, "a/b")
+    assert p["story"] == GOOD_STORY.strip() and p["story_sources"] == SRC and p["story_at"]
+    assert pm.save_story(c, "no/repo", GOOD_STORY, SRC) == ["unknown repo"]
+    assert pm.save_story(c, "a/b", "短", SRC)                    # rejected, old story kept
+    assert pm.profile(c, "a/b")["story"] == GOOD_STORY.strip()
+
+
+def test_story_candidates_top_by_30d_without_story():
+    c = _with_lifecycle(_db())
+    assert pm.story_candidates(c) == ["c/d", "a/b"]              # by g30; no g30 → excluded
+    pm.save_story(c, "c/d", "", [])                              # researched, nothing found
+    assert pm.story_candidates(c) == ["a/b"]
+    assert pm.story_candidates(c, limit=0) == []
+
+
+def test_ensure_table_migrates_old_projects_table():
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE projects (repo TEXT PRIMARY KEY, what_zh TEXT, what_basis TEXT, "
+              "what_written_at TEXT, readme_excerpt TEXT, readme_sha TEXT, readme_fetched_at TEXT)")
+    pm.ensure_table(c)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(projects)")}
+    assert {"story", "story_sources", "story_at"} <= cols

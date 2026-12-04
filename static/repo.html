@@ -94,6 +94,13 @@ th { color: var(--ink-mute); font-weight: 500; }
 ul { padding-left: 18px; margin: 0; }
 .muted { color: var(--ink-mute); font-size: 13px; }
 .error { color: #b3261e; }
+.story p { margin: 0 0 10px; }
+.story ul { margin: 0 0 10px; padding-left: 20px; }
+.story li { margin: 4px 0; }
+.sources { font-size: 13px; color: var(--ink-mute); }
+.sources summary { cursor: pointer; }
+.sources ol { margin: 6px 0 0; padding-left: 20px; }
+.sources li { margin: 3px 0; word-break: break-word; }
 </style>
 </head>
 <body>
@@ -105,6 +112,14 @@ ul { padding-left: 18px; margin: 0; }
     <p class="what" id="what"></p>
     <div class="tags" id="tags"></div>
   </header>
+
+  <section id="story-sec" hidden>
+    <h2>背景</h2>
+    <div class="card story">
+      <div id="story"></div>
+      <details class="sources"><summary id="story-meta"></summary><ol id="story-sources"></ol></details>
+    </div>
+  </section>
 
   <section class="tiles" id="tiles"></section>
 
@@ -169,6 +184,44 @@ function renderHeader(d) {
     .forEach(t => tags.append(el('span', null, t)));
   const gh = el('a', null, 'GitHub ↗'); gh.href = d.github; gh.target = '_blank'; gh.rel = 'noopener';
   tags.append(gh);
+}
+
+// Minimal markdown for the researched 背景: paragraphs, **bold**, [text](http…) links.
+// Built with DOM nodes (no innerHTML): the text comes from web research.
+function inlineMd(text) {
+  const out = [], re = /\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(document.createTextNode(text.slice(last, m.index)));
+    if (m[1] != null) out.push(el('strong', null, m[1]));
+    else { const a = el('a', null, m[2]); a.href = m[3]; a.target = '_blank'; a.rel = 'noopener noreferrer'; out.push(a); }
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(document.createTextNode(text.slice(last)));
+  return out;
+}
+
+function renderStory(d) {
+  const p = d.profile;
+  if (!p.story) return;
+  // Lines starting with "- " / "* " become a list; everything else a paragraph.
+  const blocks = []; let ul = null;
+  p.story.split('\n').map(s => s.trim()).filter(Boolean).forEach(line => {
+    const item = line.match(/^[-*•]\s+(.*)$/);
+    if (item) {
+      if (!ul) { ul = el('ul'); blocks.push(ul); }
+      const li = el('li'); li.append(...inlineMd(item[1])); ul.append(li);
+    } else {
+      ul = null; const para = el('p'); para.append(...inlineMd(line)); blocks.push(para);
+    }
+  });
+  $('#story').replaceChildren(...blocks);
+  const srcs = p.story_sources || [];
+  $('#story-meta').textContent = `来源 ${srcs.length} 条 · AI 联网调研于 ${(p.story_at || '').slice(0, 10)}，未逐条人工核实`;
+  $('#story-sources').replaceChildren(...srcs.map(s => {
+    const li = el('li'), a = el('a', null, s.title); a.href = s.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    li.append(a); return li; }));
+  $('#story-sec').hidden = false;
 }
 
 function renderTiles(d) {
@@ -323,7 +376,7 @@ $('#star-toggle').addEventListener('click', () => {
     const r = await fetch(`/api/project/${encodeURIComponent(parts[1])}/${encodeURIComponent(parts[2])}`);
     if (!r.ok) throw new Error(r.status === 404 ? '没有这个项目的记录。' : `加载失败（${r.status}）`);
     const d = await r.json();
-    renderHeader(d); renderTiles(d); renderStarChart(d); renderTimeline(d); renderLife(d); renderDigests(d);
+    renderHeader(d); renderStory(d); renderTiles(d); renderStarChart(d); renderTimeline(d); renderLife(d); renderDigests(d);
   } catch (e) {
     $('#error').textContent = e.message; $('#error').hidden = false;
   }

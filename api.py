@@ -246,6 +246,8 @@ def api_project(owner: str, name: str):
             raise HTTPException(404, "repo not found")
         prof.pop("what_basis", None)
         prof.pop("readme_excerpt", None)
+        if not prof.get("story"):            # '' = researched, nothing reliable found
+            prof["story"], prof["story_sources"], prof["story_at"] = None, [], None
         prof["owner_label"] = OWNER_KIND_LABEL.get(prof.get("owner_kind")) if prof.get("owner_kind") else None
         stars = [{"date": d, "stars": s, "source": src} for d, s, src in conn.execute(
             "SELECT date, stars, source FROM star_history WHERE repo = ? ORDER BY date, source", (repo,))]
