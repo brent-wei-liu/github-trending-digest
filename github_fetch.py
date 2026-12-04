@@ -16,6 +16,10 @@ from datetime import datetime, timezone, timedelta
 import urllib.request
 from html import unescape
 
+import lifecycle
+import project_memory
+import repo_meta
+import star_history
 from db import get_db, init_db
 
 PERIODS = ["daily", "weekly", "monthly"]
@@ -103,6 +107,7 @@ def cmd_fetch(conn, args=None):
                 report_hour = int(args[i + 1])
 
     now = datetime.now(timezone.utc).isoformat()
+    today = datetime.fromisoformat(now).date()
     stats = {"periods": {}, "total_new_repos": 0, "total_entries": 0, "failed": []}
 
     for period in PERIODS:
@@ -143,7 +148,6 @@ def cmd_fetch(conn, args=None):
 
     # Best-effort: cache created_at / license / owner type and latest release for today's repos.
     try:
-        import repo_meta
         names = sorted({r[0] for r in conn.execute(
             "SELECT repo FROM trending_entries WHERE fetched_at = ?", (now,))})
         token = repo_meta.get_token()
@@ -156,10 +160,7 @@ def cmd_fetch(conn, args=None):
 
     # Own star history: one API reading per active repo per day (+ trending totals).
     try:
-        import repo_meta
-        import star_history
         star_history.backfill_from_trending(conn)
-        today = datetime.fromisoformat(now).date()
         res = star_history.record_api(conn, star_history.active_repos(conn, today),
                                       repo_meta.get_token(), today=today)
         stats["star_history"] = {k: res[k] for k in ("checked", "recorded", "cached", "remaining",
@@ -169,8 +170,6 @@ def cmd_fetch(conn, args=None):
 
     # Project memory (README excerpts, TTL 7 days) and today's lifecycle statuses.
     try:
-        import lifecycle
-        import project_memory
         rd = project_memory.refresh_readmes(conn, star_history.active_repos(conn, today),
                                             repo_meta.get_token())
         stats["readme"] = {"fetched": rd["fetched"], "failed": len(rd["failed"])}
