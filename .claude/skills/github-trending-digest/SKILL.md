@@ -15,7 +15,7 @@ Principle: **Python computes all facts; the LLM only selects and explains; every
 email is self-contained** (the reader doesn't remember earlier days). Design notes
 and verification history: `docs/redesign-log.md`.
 
-Run every command from the project root. `$S` = a scratch directory for this run.
+Run every command from the project root. `$S` = a scratch directory for this run (in a scheduled run, this session's scratchpad). Don't reuse helper scripts or per-repo rules from earlier runs' scratchpads, and don't use the old `digest_generate.py query` / Draft–Critique–Refine flow.
 
 ## Step 1 — data (normally already done by the 09:30 PT fetch task)
 
