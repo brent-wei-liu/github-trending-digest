@@ -12,7 +12,7 @@ description: >
 Same contract as the daily digest (`.claude/skills/github-trending-digest/SKILL.md`):
 Python computes every fact, one writer agent returns JSON, one fact-check agent
 verifies only the writer's new claims, Python renders and checks. Run from the
-project root; `$S` = a scratch directory.
+project root; `$S` = a scratch directory (in a scheduled run, this session's scratchpad). Don't reuse helper scripts from earlier runs' scratchpads.
 
 1. **Data.** The daily fetch (09:30 PT) must have run today: `python3 weekly_digest.py
    query > $S/payload.json`; abort if `meta.date` isn't today (UTC).
